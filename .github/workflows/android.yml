@@ -17,6 +17,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Extract Android project
+        run: unzip -o .github/workflows/PoznamkyAndroid_GitHub.zip -d .
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
