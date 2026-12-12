@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.CalendarContract
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +36,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.google.gson.Gson
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -52,6 +64,120 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private class WifiSyncServer(
+    private val port: Int,
+    private val onGetBundle: () -> SyncBundle,
+    private val onPostBundle: (SyncBundle) -> Unit
+) {
+    private var serverSocket: ServerSocket? = null
+    private var thread: Thread? = null
+    private val gson = Gson()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun start() {
+        if (thread != null) return
+        thread = Thread {
+            try {
+                val socket = ServerSocket(port)
+                serverSocket = socket
+                while (!socket.isClosed) {
+                    val client = socket.accept()
+                    Thread { handleClient(client) }.start()
+                }
+            } catch (_: Exception) {
+                // Server bol zastavený alebo prerušený
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    fun stop() {
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        serverSocket = null
+        thread = null
+    }
+
+    private fun handleClient(client: Socket) {
+        client.use { sock ->
+            val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
+            val requestLine = reader.readLine() ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0]
+            val path = parts[1]
+
+            var contentLength = 0
+            while (true) {
+                val line = reader.readLine()
+                if (line == null || line.isEmpty()) break
+                if (line.lowercase().startsWith("content-length:")) {
+                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                }
+            }
+
+            val bodyChars = CharArray(contentLength)
+            var totalRead = 0
+            while (totalRead < contentLength) {
+                val r = reader.read(bodyChars, totalRead, contentLength - totalRead)
+                if (r <= 0) break
+                totalRead += r
+            }
+            val body = String(bodyChars, 0, totalRead)
+
+            when {
+                method == "GET" && path.startsWith("/notes") -> {
+                    val json = gson.toJson(onGetBundle())
+                    sendHttpResponse(sock, 200, "OK", json)
+                }
+                method == "POST" && path.startsWith("/notes") -> {
+                    val incoming = gson.fromJson(body, SyncBundle::class.java) ?: SyncBundle()
+                    mainHandler.post { onPostBundle(incoming) }
+                    sendHttpResponse(sock, 200, "OK", """{"status":"ok"}""")
+                }
+                else -> {
+                    sendHttpResponse(sock, 404, "Not Found", """{"error":"Not found"}""")
+                }
+            }
+        }
+    }
+
+    private fun sendHttpResponse(socket: Socket, code: Int, statusText: String, jsonBody: String) {
+        val bytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
+        val writer = OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)
+        writer.write("HTTP/1.1 $code $statusText\r\n")
+        writer.write("Content-Type: application/json; charset=utf-8\r\n")
+        writer.write("Content-Length: ${bytes.size}\r\n")
+        writer.write("Connection: close\r\n\r\n")
+        writer.write(jsonBody)
+        writer.flush()
+    }
+}
+
+private fun getLocalIpv4Address(): String? {
+    return try {
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+        while (interfaces.hasMoreElements()) {
+            val intf = interfaces.nextElement()
+            if (!intf.isUp || intf.isLoopback) continue
+            val addresses = intf.inetAddresses
+            while (addresses.hasMoreElements()) {
+                val addr = addresses.nextElement()
+                if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                    return addr.hostAddress
+                }
+            }
+        }
+        null
+    } catch (_: Exception) {
+        null
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NotesApp() {
@@ -62,10 +188,40 @@ fun NotesApp() {
     var isNewNote by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
     var reminderOn by remember { mutableStateOf(false) }
+    var reminderTwoDays by remember { mutableStateOf(false) }
     var reminderDate by remember { mutableStateOf<String?>(null) }
     var addToCalendar by remember { mutableStateOf(false) }
     var pendingCalendarNote by remember { mutableStateOf<Note?>(null) }
     var deleteTarget by remember { mutableStateOf<Note?>(null) }
+
+    var wifiSyncOn by remember { mutableStateOf(false) }
+    val localIp = remember(wifiSyncOn) { getLocalIpv4Address() }
+    val syncPort = 8765
+
+    val syncServer = remember {
+        WifiSyncServer(
+            port = syncPort,
+            onGetBundle = { store.exportBundle() },
+            onPostBundle = { incoming ->
+                val mergedNotes = incoming.notes.sortedByDescending { it.savedAt }
+                store.save(mergedNotes)
+                store.saveDeleted(incoming.deleted)
+                notes = mergedNotes
+                mergedNotes.forEach { Reminder.schedule(context, it) }
+                incoming.deleted.keys.forEach { deletedId -> Reminder.cancel(context, deletedId) }
+                Toast.makeText(context, "Synchronizované s PC.", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    DisposableEffect(wifiSyncOn) {
+        if (wifiSyncOn) {
+            syncServer.start()
+        } else {
+            syncServer.stop()
+        }
+        onDispose { syncServer.stop() }
+    }
 
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -82,13 +238,15 @@ fun NotesApp() {
     }
 
     fun persist(note: Note, createNewTimestamp: Boolean) {
+        val now = System.currentTimeMillis()
         val existingSavedAt = notes.firstOrNull { it.id == note.id }?.savedAt
         val finalSavedAt = when {
             existingSavedAt != null && existingSavedAt > 0L -> existingSavedAt
-            createNewTimestamp || note.savedAt <= 0L -> System.currentTimeMillis()
+            createNewTimestamp || note.savedAt <= 0L -> now
             else -> note.savedAt
         }
-        val updatedNote = note.copy(savedAt = finalSavedAt)
+        val updatedNote = note.copy(savedAt = finalSavedAt, updatedAt = now)
+        store.clearDeletion(updatedNote.id)
         val updated = notes.filterNot { it.id == updatedNote.id } + updatedNote
         notes = updated.sortedByDescending { it.savedAt }
         store.save(updated)
@@ -110,10 +268,11 @@ fun NotesApp() {
 
     fun openNew() {
         val now = System.currentTimeMillis()
-        editing = Note(id = now, text = "", savedAt = now)
+        editing = Note(id = now, text = "", savedAt = now, updatedAt = now)
         isNewNote = true
         draft = ""
         reminderOn = false
+        reminderTwoDays = false
         reminderDate = null
         addToCalendar = false
     }
@@ -123,18 +282,22 @@ fun NotesApp() {
         isNewNote = false
         draft = note.text
         reminderOn = note.reminderEnabled
+        reminderTwoDays = note.reminderTwoDaysBefore
         reminderDate = note.reminderDate
         addToCalendar = false
     }
 
     fun saveCurrent() {
         val current = editing ?: return
+        val normalizedDate = if (reminderOn) reminderDate else null
+        val normalizedTwoDays = if (reminderOn) reminderTwoDays else false
         if (draft.isNotBlank()) {
             persist(
                 current.copy(
                     text = draft.trimEnd(),
                     reminderEnabled = reminderOn,
-                    reminderDate = if (reminderOn) reminderDate else null
+                    reminderTwoDaysBefore = normalizedTwoDays,
+                    reminderDate = normalizedDate
                 ),
                 createNewTimestamp = isNewNote
             )
@@ -143,7 +306,8 @@ fun NotesApp() {
                 current.copy(
                     text = draft,
                     reminderEnabled = reminderOn,
-                    reminderDate = if (reminderOn) reminderDate else null
+                    reminderTwoDaysBefore = normalizedTwoDays,
+                    reminderDate = normalizedDate
                 ),
                 createNewTimestamp = isNewNote
             )
@@ -182,52 +346,75 @@ fun NotesApp() {
             }
         ) { padding ->
             if (editing == null) {
-                if (notes.isEmpty()) {
-                    Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Zatiaľ nemáš žiadne poznámky", style = MaterialTheme.typography.titleMedium)
-                            Text("Ťukni na + a vytvor prvú úlohu.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    Card(
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Sync, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Wi-Fi sync s PC", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Switch(checked = wifiSyncOn, onCheckedChange = { wifiSyncOn = it })
+                            }
+                            if (wifiSyncOn) {
+                                Text(
+                                    text = "Adresa pre skript: http://${localIp ?: "neznáma-ip"}:$syncPort",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
-                } else {
-                    LazyColumn(
-                        Modifier.fillMaxSize().padding(padding),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(notes, key = { it.id }) { note ->
-                            val firstLine = note.firstLineText()
-                            val secondLine = note.secondaryMetaText()
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.fillMaxWidth().clickable { openNote(note) }
-                            ) {
-                                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(
-                                            text = firstLine,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = secondLine,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (note.reminderEnabled) {
-                                        Icon(
-                                            Icons.Default.NotificationsActive,
-                                            contentDescription = "Upozornenie",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    IconButton(onClick = { deleteTarget = note }) {
-                                        Icon(Icons.Default.Delete, "Vymazať", tint = MaterialTheme.colorScheme.error)
+
+                    if (notes.isEmpty()) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Zatiaľ nemáš žiadne poznámky", style = MaterialTheme.typography.titleMedium)
+                                Text("Ťukni na + a vytvor prvú úlohu.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(notes, key = { it.id }) { note ->
+                                val firstLine = note.firstLineText()
+                                val secondLine = note.secondaryMetaText()
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable { openNote(note) }
+                                ) {
+                                    Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = firstLine,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = secondLine,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (note.reminderEnabled) {
+                                            Icon(
+                                                Icons.Default.NotificationsActive,
+                                                contentDescription = "Upozornenie",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        IconButton(onClick = { deleteTarget = note }) {
+                                            Icon(Icons.Default.Delete, "Vymazať", tint = MaterialTheme.colorScheme.error)
+                                        }
                                     }
                                 }
                             }
@@ -254,7 +441,10 @@ fun NotesApp() {
                                     checked = reminderOn,
                                     onCheckedChange = { enabled ->
                                         reminderOn = enabled
-                                        if (!enabled) addToCalendar = false
+                                        if (!enabled) {
+                                            reminderTwoDays = false
+                                            addToCalendar = false
+                                        }
                                     }
                                 )
                             }
@@ -276,20 +466,33 @@ fun NotesApp() {
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
+                                        "Upozorniť aj 2 dni dopredu",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(checked = reminderTwoDays, onCheckedChange = { reminderTwoDays = it })
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
                                         "Zapísať do kalendára s upozornením",
                                         style = MaterialTheme.typography.bodyMedium,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Switch(checked = addToCalendar, onCheckedChange = { addToCalendar = it })
                                 }
+                                val infoText = if (reminderTwoDays) {
+                                    "Upozorní 2 dni vopred, deň vopred aj v deň úlohy (o 8:00)."
+                                } else {
+                                    "Upozorní deň vopred aj v deň úlohy (o 8:00)."
+                                }
                                 Text(
-                                    "Telefón upozorní deň vopred o 8:00 ráno.",
+                                    infoText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (reminderDate != null && LocalDate.parse(reminderDate).isBefore(LocalDate.now().plusDays(1))) {
+                                if (reminderDate != null && LocalDate.parse(reminderDate).isBefore(LocalDate.now())) {
                                     Text(
-                                        "Vyber dátum aspoň na zajtra, aby bolo možné upozornenie nastaviť.",
+                                        "Zvolený dátum už bol v minulosti.",
                                         color = MaterialTheme.colorScheme.error,
                                         style = MaterialTheme.typography.bodySmall
                                     )
@@ -315,6 +518,7 @@ fun NotesApp() {
                     TextButton(onClick = {
                         val target = deleteTarget!!
                         Reminder.cancel(context, target.id)
+                        store.recordDeletion(target.id)
                         notes = notes.filterNot { it.id == target.id }
                         store.save(notes)
                         deleteTarget = null
@@ -331,9 +535,8 @@ fun NotesApp() {
 private fun writeNoteToCalendar(context: Context, note: Note, isoDate: String) {
     try {
         val dueDate = LocalDate.parse(isoDate)
-        val reminderDay = dueDate.minusDays(1)
         val zone = ZoneId.systemDefault()
-        val startMillis = LocalDateTime.of(reminderDay, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
+        val startMillis = LocalDateTime.of(dueDate, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
         val endMillis = startMillis + 30L * 60L * 1000L
 
         val calendarId = findWritableCalendarId(context)
@@ -354,13 +557,22 @@ private fun writeNoteToCalendar(context: Context, note: Note, isoDate: String) {
         val eventUri = context.contentResolver.insert(CalendarContract.Events.CONTENT_URI, eventValues)
         val eventId = eventUri?.lastPathSegment?.toLongOrNull()
         if (eventId != null) {
-            val reminderValues = ContentValues().apply {
-                put(CalendarContract.Reminders.EVENT_ID, eventId)
-                put(CalendarContract.Reminders.MINUTES, 0)
-                put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+            val reminderMinutes = buildList {
+                add(0)
+                add(24 * 60)
+                if (note.reminderTwoDaysBefore) {
+                    add(2 * 24 * 60)
+                }
             }
-            context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues)
-            Toast.makeText(context, "Zapísané do kalendára s upozornením.", Toast.LENGTH_SHORT).show()
+            reminderMinutes.forEach { minutesBefore ->
+                val reminderValues = ContentValues().apply {
+                    put(CalendarContract.Reminders.EVENT_ID, eventId)
+                    put(CalendarContract.Reminders.MINUTES, minutesBefore)
+                    put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT)
+                }
+                context.contentResolver.insert(CalendarContract.Reminders.CONTENT_URI, reminderValues)
+            }
+            Toast.makeText(context, "Udalosť uložená do kalendára s upozorneniami.", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(context, "Nepodarilo sa vytvoriť udalosť v kalendári.", Toast.LENGTH_SHORT).show()
         }
@@ -397,7 +609,8 @@ private fun Note.firstLineText(): String {
 private fun Note.secondaryMetaText(): String {
     val saved = formatSavedDateTime(savedAt)
     return if (reminderEnabled && reminderDate != null) {
-        "Uložené: $saved • Upozornenie: ${formatDate(reminderDate!!)} (deň vopred 8:00)"
+        val prefix = if (reminderTwoDaysBefore) "2d, 1d vopred a v deň" else "1d vopred a v deň"
+        "Uložené: $saved • Upozornenie: ${formatDate(reminderDate!!)} ($prefix 8:00)"
     } else {
         "Uložené: $saved"
     }
