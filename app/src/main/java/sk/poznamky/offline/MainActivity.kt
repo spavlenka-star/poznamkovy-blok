@@ -25,9 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
@@ -47,7 +50,7 @@ class MainActivity : ComponentActivity() {
 fun NotesApp() {
     val context = LocalContext.current
     val store = remember { NoteStore(context) }
-    var notes by remember { mutableStateOf(store.load().sortedByDescending { it.id }) }
+    var notes by remember { mutableStateOf(store.load().sortedByDescending { it.savedAt }) }
     var editing by remember { mutableStateOf<Note?>(null) }
     var draft by remember { mutableStateOf("") }
     var reminderOn by remember { mutableStateOf(false) }
@@ -55,13 +58,16 @@ fun NotesApp() {
     var deleteTarget by remember { mutableStateOf<Note?>(null) }
 
     fun persist(note: Note) {
-        val updated = notes.filterNot { it.id == note.id } + note
-        notes = updated.sortedByDescending { it.id }
+        val now = System.currentTimeMillis()
+        val updatedNote = note.copy(savedAt = now)
+        val updated = notes.filterNot { it.id == updatedNote.id } + updatedNote
+        notes = updated.sortedByDescending { it.savedAt }
         store.save(updated)
-        Reminder.schedule(context, note)
+        Reminder.schedule(context, updatedNote)
     }
     fun openNew() {
-        editing = Note(System.currentTimeMillis(), "")
+        val now = System.currentTimeMillis()
+        editing = Note(id = now, text = "", savedAt = now)
         draft = ""; reminderOn = false; reminderDate = null
     }
     fun openNote(note: Note) {
@@ -96,14 +102,25 @@ fun NotesApp() {
                     }
                 } else LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(notes, key = { it.id }) { note ->
+                        val firstLine = note.firstLineText()
+                        val secondLine = note.secondaryMetaText()
                         Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth().clickable { openNote(note) }) {
                             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(note.title, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                    if (note.preview.isNotBlank()) Text(note.preview, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    if (note.reminderEnabled && note.reminderDate != null) {
-                                        Text("Pripomienka: ${formatDate(note.reminderDate!!)} – deň vopred o 8:00", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = firstLine,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = secondLine,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                                 if (note.reminderEnabled) Icon(Icons.Default.NotificationsActive, contentDescription = "Upozornenie", tint = MaterialTheme.colorScheme.primary)
                                 IconButton(onClick = { deleteTarget = note }) { Icon(Icons.Default.Delete, "Vymazať", tint = MaterialTheme.colorScheme.error) }
@@ -163,6 +180,25 @@ fun NotesApp() {
             )
         }
     }
+}
+
+private fun Note.firstLineText(): String {
+    val firstNonEmptyLine = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+    return firstNonEmptyLine ?: title.ifBlank { "Bez názvu" }
+}
+
+private fun Note.secondaryMetaText(): String {
+    val saved = formatSavedDateTime(savedAt)
+    return if (reminderEnabled && reminderDate != null) {
+        "Uložené: $saved • Upozornenie: ${formatDate(reminderDate!!)} (deň vopred 8:00)"
+    } else {
+        "Uložené: $saved"
+    }
+}
+
+private fun formatSavedDateTime(millis: Long): String {
+    val formatter = DateTimeFormatter.ofPattern("d. M. yyyy HH:mm")
+    return Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(formatter)
 }
 
 private fun formatDate(value: String): String = try {
