@@ -49,7 +49,7 @@ jobs:
       # 5. Zostavenie Android APK
       - name: Build Android APK
         run: |
-          gradle --no-daemon assembleDebug
+          gradle --no-daemon :app:assembleDebug
 
       # 6. Kontrola vytvoreneho APK
       - name: Check APK
