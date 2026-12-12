@@ -2,8 +2,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <uses-permission android:name="android.permission.READ_CALENDAR"/>
+    <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
     <application
         android:allowBackup="true"
+        android:icon="@drawable/ic_launcher_note"
         android:label="Poznámky"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:supportsRtl="true">
