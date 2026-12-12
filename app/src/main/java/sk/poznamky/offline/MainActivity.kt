@@ -5,6 +5,8 @@ import android.app.DatePickerDialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -85,7 +87,6 @@ private class WifiSyncServer(
                     Thread { handleClient(client) }.start()
                 }
             } catch (_: Exception) {
-                // Server bol zastavený alebo prerušený
             }
         }.apply {
             isDaemon = true
@@ -158,6 +159,59 @@ private class WifiSyncServer(
     }
 }
 
+private class NsdAdvertiser(
+    context: Context,
+    private val serviceName: String,
+    private val serviceType: String = "_poznamkysync._tcp.",
+    private val port: Int
+) {
+    private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private var registeredName: String? = null
+    private var isRegistered = false
+
+    private val registrationListener = object : NsdManager.RegistrationListener {
+        override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+            registeredName = serviceInfo.serviceName
+            isRegistered = true
+        }
+
+        override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+            isRegistered = false
+        }
+
+        override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+            isRegistered = false
+            registeredName = null
+        }
+
+        override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+            isRegistered = false
+        }
+    }
+
+    fun start() {
+        if (isRegistered) return
+        val serviceInfo = NsdServiceInfo().apply {
+            this.serviceName = this@NsdAdvertiser.serviceName
+            this.serviceType = this@NsdAdvertiser.serviceType
+            this.port = this@NsdAdvertiser.port
+        }
+        try {
+            nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, registrationListener)
+        } catch (_: Exception) {
+        }
+    }
+
+    fun stop() {
+        if (!isRegistered) return
+        try {
+            nsdManager.unregisterService(registrationListener)
+        } catch (_: Exception) {
+        }
+        isRegistered = false
+    }
+}
+
 private fun getLocalIpv4Address(): String? {
     return try {
         val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
@@ -197,6 +251,8 @@ fun NotesApp() {
     var wifiSyncOn by remember { mutableStateOf(false) }
     val localIp = remember(wifiSyncOn) { getLocalIpv4Address() }
     val syncPort = 8765
+    val serviceName = "PoznamkyMobil"
+    val serviceType = "_poznamkysync._tcp."
 
     val syncServer = remember {
         WifiSyncServer(
@@ -214,13 +270,27 @@ fun NotesApp() {
         )
     }
 
+    val nsdAdvertiser = remember {
+        NsdAdvertiser(
+            context = context,
+            serviceName = serviceName,
+            serviceType = serviceType,
+            port = syncPort
+        )
+    }
+
     DisposableEffect(wifiSyncOn) {
         if (wifiSyncOn) {
             syncServer.start()
+            nsdAdvertiser.start()
         } else {
+            nsdAdvertiser.stop()
             syncServer.stop()
         }
-        onDispose { syncServer.stop() }
+        onDispose {
+            nsdAdvertiser.stop()
+            syncServer.stop()
+        }
     }
 
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
@@ -360,7 +430,7 @@ fun NotesApp() {
                             }
                             if (wifiSyncOn) {
                                 Text(
-                                    text = "Adresa pre skript: http://${localIp ?: "neznáma-ip"}:$syncPort",
+                                    text = "Názov v sieti: $serviceName • IP: ${localIp ?: "neznáma-ip"}:$syncPort",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
