@@ -5,8 +5,10 @@ data class Note(
     val text: String,
     val reminderDate: String? = null,
     val reminderEnabled: Boolean = false,
+    val reminderTwoDaysBefore: Boolean = false,
     val done: Boolean = false,
-    val savedAt: Long = id
+    val savedAt: Long = id,
+    val updatedAt: Long = savedAt
 ) {
     val title: String
         get() = text.lineSequence().firstOrNull()?.trim()?.ifBlank { "Nová poznámka" } ?: "Nová poznámka"
