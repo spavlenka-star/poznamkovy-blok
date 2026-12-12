@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Jemne zaoblené modré pozadie -->
+    <path
+        android:fillColor="#496B91"
+        android:pathData="M20,12 L88,12 A8,8 0 0,1 96,20 L96,88 A8,8 0 0,1 88,96 L20,96 A8,8 0 0,1 12,88 L12,20 A8,8 0 0,1 20,12 Z" />
+
+    <!-- List poznámkového bloku -->
+    <path
+        android:fillColor="#F6F8FB"
+        android:pathData="M32,26 L76,26 A4,4 0 0,1 80,30 L80,78 A4,4 0 0,1 76,82 L32,82 A4,4 0 0,1 28,78 L28,30 A4,4 0 0,1 32,26 Z" />
+
+    <!-- Špirála / hrebeň bloku naľavo -->
+    <path
+        android:fillColor="#496B91"
+        android:pathData="M24,33 L33,33 L33,37 L24,37 Z M24,45 L33,45 L33,49 L24,49 Z M24,57 L33,57 L33,61 L24,61 Z M24,69 L33,69 L33,73 L24,73 Z" />
+
+    <!-- Riadky textu v poznámke -->
+    <path
+        android:fillColor="#6D879F"
+        android:pathData="M41,40 L70,40 L70,44 L41,44 Z M41,52 L70,52 L70,56 L41,56 Z M41,64 L59,64 L59,68 L41,68 Z" />
+</vector>
