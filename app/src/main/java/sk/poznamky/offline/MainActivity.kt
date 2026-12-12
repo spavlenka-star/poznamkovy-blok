@@ -11,6 +11,7 @@ import android.provider.CalendarContract
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -68,12 +69,13 @@ fun NotesApp() {
 
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val granted = grants[Manifest.permission.WRITE_CALENDAR] == true || grants[Manifest.permission.READ_CALENDAR] == true
+    ) { grants: Map<String, Boolean> ->
+        val granted = (grants[Manifest.permission.WRITE_CALENDAR] == true) ||
+            (grants[Manifest.permission.READ_CALENDAR] == true)
         val targetNote = pendingCalendarNote
         pendingCalendarNote = null
         if (granted && targetNote != null && targetNote.reminderDate != null) {
-            writeNoteToCalendar(context, targetNote, targetNote.reminderDate)
+            writeNoteToCalendar(context, targetNote, targetNote.reminderDate!!)
         } else if (targetNote != null) {
             Toast.makeText(context, "Povolenie pre kalendár nebolo udelené.", Toast.LENGTH_SHORT).show()
         }
