@@ -1,17 +1,23 @@
 package sk.poznamky.offline
 
-data class Note(
-    val id: Long,
-    val text: String,
-    val reminderDate: String? = null,
-    val reminderEnabled: Boolean = false,
-    val done: Boolean = false,
-    val savedAt: Long = id
-) {
-    val title: String
-        get() = text.lineSequence().firstOrNull()?.trim()?.ifBlank { "Nová poznámka" } ?: "Nová poznámka"
+import android.content.Context
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 
-    val preview: String
-        get() = text.lineSequence().drop(1).firstOrNull()?.takeIf { it.isNotBlank() }
-            ?: text.lineSequence().firstOrNull().orEmpty()
+class NoteStore(context: Context) {
+    private val prefs = context.getSharedPreferences("offline_notes", Context.MODE_PRIVATE)
+    private val gson = Gson()
+
+    fun load(): MutableList<Note> {
+        val raw = prefs.getString("notes", "[]") ?: "[]"
+        return try {
+            gson.fromJson(raw, object : TypeToken<MutableList<Note>>() {}.type) ?: mutableListOf()
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    fun save(notes: List<Note>) {
+        prefs.edit().putString("notes", gson.toJson(notes)).apply()
+    }
 }
