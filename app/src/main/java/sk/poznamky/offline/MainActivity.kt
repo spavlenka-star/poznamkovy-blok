@@ -287,13 +287,25 @@ fun NotesApp() {
             port = syncPort,
             onGetBundle = { store.exportBundle() },
             onPostBundle = { incoming ->
-                val processedNotes = incoming.notes.map { note ->
+                val existingById = notes.associateBy { it.id }
+                val processedNotes = incoming.notes.map { rawNote ->
+                    val parsedDate = parseSafeDate(rawNote.reminderDate)
+                    val note = if (parsedDate != null) {
+                        rawNote.copy(reminderDate = parsedDate.toString())
+                    } else {
+                        rawNote
+                    }
+
+                    val oldNote = existingById[note.id]
+                    val alreadySyncedInPhone = oldNote?.calendarSynced == true && oldNote.reminderDate == note.reminderDate
+
                     if (
                         note.addToCalendar &&
-                        !note.calendarSynced &&
+                        !alreadySyncedInPhone &&
                         note.reminderEnabled &&
                         !note.reminderDate.isNullOrBlank()
                     ) {
+
                         val hasWrite = ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.WRITE_CALENDAR
