@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -166,6 +167,8 @@ private class NsdAdvertiser(
     private val port: Int
 ) {
     private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var registeredName: String? = null
     private var isRegistered = false
 
@@ -174,23 +177,25 @@ private class NsdAdvertiser(
             registeredName = serviceInfo.serviceName
             isRegistered = true
         }
-
-        override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-            isRegistered = false
-        }
-
+        override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { isRegistered = false }
         override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
             isRegistered = false
             registeredName = null
         }
-
-        override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-            isRegistered = false
-        }
+        override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) { isRegistered = false }
     }
 
     fun start() {
         if (isRegistered) return
+        try {
+            if (multicastLock == null) {
+                multicastLock = wifiManager.createMulticastLock("PoznamkyMulticastLock").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            multicastLock?.acquire()
+        } catch (_: Exception) { }
+
         val serviceInfo = NsdServiceInfo().apply {
             this.serviceName = this@NsdAdvertiser.serviceName
             this.serviceType = this@NsdAdvertiser.serviceType
@@ -198,19 +203,23 @@ private class NsdAdvertiser(
         }
         try {
             nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, registrationListener)
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) { }
     }
 
     fun stop() {
+        try {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        } catch (_: Exception) { }
         if (!isRegistered) return
         try {
             nsdManager.unregisterService(registrationListener)
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) { }
         isRegistered = false
     }
 }
+
 
 private fun getLocalIpv4Address(): String? {
     return try {
@@ -351,12 +360,15 @@ fun NotesApp() {
             createNewTimestamp || note.savedAt <= 0L -> now
             else -> note.savedAt
         }
-        val shouldWriteCalendar = addToCalendar && note.reminderEnabled && !note.reminderDate.isNullOrBlank()
+
+        val wantCalendar = addToCalendar && note.reminderEnabled && !note.reminderDate.isNullOrBlank()
+        val shouldWriteCalendar = wantCalendar && !note.calendarSynced
+
         val updatedNote = note.copy(
             savedAt = finalSavedAt,
             updatedAt = now,
-            addToCalendar = shouldWriteCalendar || note.addToCalendar,
-            calendarSynced = if (shouldWriteCalendar) false else note.calendarSynced
+            addToCalendar = wantCalendar,
+            calendarSynced = if (wantCalendar) note.calendarSynced else false
         )
         store.clearDeletion(updatedNote.id)
         var finalNote = updatedNote
@@ -381,6 +393,9 @@ fun NotesApp() {
         Reminder.schedule(context, finalNote)
     }
 
+
+
+
     fun openNew() {
         val now = System.currentTimeMillis()
         editing = Note(id = now, text = "", savedAt = now, updatedAt = now)
@@ -398,8 +413,8 @@ fun NotesApp() {
         draft = note.text
         reminderOn = note.reminderEnabled
         reminderTwoDays = note.reminderTwoDaysBefore
-        reminderDate = note.reminderDate
-        addToCalendar = false
+        reminderDate = parseSafeDate(note.reminderDate)?.toString() ?: note.reminderDate
+        addToCalendar = note.addToCalendar
     }
 
     fun saveCurrent() {
@@ -739,3 +754,21 @@ private fun formatSavedDateTime(millis: Long): String {
 private fun formatDate(value: String): String = try {
     LocalDate.parse(value).format(DateTimeFormatter.ofPattern("d. M. yyyy"))
 } catch (_: Exception) { value }
+private fun parseSafeDate(value: String?): LocalDate? {
+    if (value.isNullOrBlank()) return null
+    return try {
+        LocalDate.parse(value.trim())
+    } catch (_: Exception) {
+        try {
+            val parts = value.trim().split("-")
+            if (parts.size == 3) {
+                LocalDate.of(parts[0].toInt(), parts[1].toInt(), parts[2].toInt())
+            } else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+private fun formatDate(value: String): String =
+    parseSafeDate(value)?.format(DateTimeFormatter.ofPattern("d. M. yyyy")) ?: value
