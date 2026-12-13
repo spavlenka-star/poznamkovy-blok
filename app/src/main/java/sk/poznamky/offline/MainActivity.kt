@@ -608,7 +608,16 @@ fun NotesApp() {
                                         style = MaterialTheme.typography.bodyMedium,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Switch(checked = addToCalendar, onCheckedChange = { addToCalendar = it })
+                                    Switch(
+                                        checked = addToCalendar,
+                                        onCheckedChange = { checked ->
+                                            addToCalendar = checked
+                                            if (checked && editing != null) {
+                                                editing = editing!!.copy(calendarSynced = false)
+                                            }
+                                        }
+                                    )
+
                                 }
                                 val infoText = if (reminderTwoDays) {
                                     "Upozorní 2 dni vopred, deň vopred aj v deň úlohy (o 8:00)."
@@ -665,7 +674,7 @@ fun NotesApp() {
 
 private fun writeNoteToCalendar(context: Context, note: Note, isoDate: String) {
     try {
-        val dueDate = parseSafeDate(isoDate) ?: return)
+        val dueDate = parseSafeDate(isoDate) ?: return
         val zone = ZoneId.systemDefault()
         val startMillis = LocalDateTime.of(dueDate, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
         val endMillis = startMillis + 30L * 60L * 1000L
