@@ -254,12 +254,62 @@ fun NotesApp() {
     val serviceName = "PoznamkyMobil"
     val serviceType = "_poznamkysync._tcp."
 
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants: Map<String, Boolean> ->
+        val granted = (grants[Manifest.permission.WRITE_CALENDAR] == true) ||
+            (grants[Manifest.permission.READ_CALENDAR] == true)
+        val targetNote = pendingCalendarNote
+        pendingCalendarNote = null
+        if (granted && targetNote != null && !targetNote.reminderDate.isNullOrBlank()) {
+            writeNoteToCalendar(context, targetNote, targetNote.reminderDate!!)
+            val updatedList = notes.map {
+                if (it.id == targetNote.id) it.copy(calendarSynced = true) else it
+            }
+            notes = updatedList
+            store.save(updatedList)
+        } else if (targetNote != null) {
+            Toast.makeText(context, "Povolenie pre kalendár nebolo udelené.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val syncServer = remember {
         WifiSyncServer(
             port = syncPort,
             onGetBundle = { store.exportBundle() },
             onPostBundle = { incoming ->
-                val mergedNotes = incoming.notes.sortedByDescending { it.savedAt }
+                val processedNotes = incoming.notes.map { note ->
+                    if (
+                        note.addToCalendar &&
+                        !note.calendarSynced &&
+                        note.reminderEnabled &&
+                        !note.reminderDate.isNullOrBlank()
+                    ) {
+                        val hasWrite = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.WRITE_CALENDAR
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val hasRead = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.READ_CALENDAR
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        if (hasWrite && hasRead) {
+                            writeNoteToCalendar(context, note, note.reminderDate!!)
+                            note.copy(calendarSynced = true)
+                        } else {
+                            pendingCalendarNote = note
+                            calendarPermissionLauncher.launch(
+                                arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                            )
+                            note
+                        }
+                    } else {
+                        note
+                    }
+                }
+
+                val mergedNotes = processedNotes.sortedByDescending { it.savedAt }
                 store.save(mergedNotes)
                 store.saveDeleted(incoming.deleted)
                 notes = mergedNotes
@@ -293,20 +343,6 @@ fun NotesApp() {
         }
     }
 
-    val calendarPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants: Map<String, Boolean> ->
-        val granted = (grants[Manifest.permission.WRITE_CALENDAR] == true) ||
-            (grants[Manifest.permission.READ_CALENDAR] == true)
-        val targetNote = pendingCalendarNote
-        pendingCalendarNote = null
-        if (granted && targetNote != null && targetNote.reminderDate != null) {
-            writeNoteToCalendar(context, targetNote, targetNote.reminderDate!!)
-        } else if (targetNote != null) {
-            Toast.makeText(context, "Povolenie pre kalendár nebolo udelené.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     fun persist(note: Note, createNewTimestamp: Boolean) {
         val now = System.currentTimeMillis()
         val existingSavedAt = notes.firstOrNull { it.id == note.id }?.savedAt
@@ -315,18 +351,22 @@ fun NotesApp() {
             createNewTimestamp || note.savedAt <= 0L -> now
             else -> note.savedAt
         }
-        val updatedNote = note.copy(savedAt = finalSavedAt, updatedAt = now)
+        val shouldWriteCalendar = addToCalendar && note.reminderEnabled && !note.reminderDate.isNullOrBlank()
+        val updatedNote = note.copy(
+            savedAt = finalSavedAt,
+            updatedAt = now,
+            addToCalendar = shouldWriteCalendar || note.addToCalendar,
+            calendarSynced = if (shouldWriteCalendar) false else note.calendarSynced
+        )
         store.clearDeletion(updatedNote.id)
-        val updated = notes.filterNot { it.id == updatedNote.id } + updatedNote
-        notes = updated.sortedByDescending { it.savedAt }
-        store.save(updated)
-        Reminder.schedule(context, updatedNote)
+        var finalNote = updatedNote
 
-        if (addToCalendar && updatedNote.reminderEnabled && !updatedNote.reminderDate.isNullOrBlank()) {
+        if (shouldWriteCalendar) {
             val hasWrite = ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED
             val hasRead = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
             if (hasWrite && hasRead) {
                 writeNoteToCalendar(context, updatedNote, updatedNote.reminderDate!!)
+                finalNote = updatedNote.copy(calendarSynced = true)
             } else {
                 pendingCalendarNote = updatedNote
                 calendarPermissionLauncher.launch(
@@ -334,6 +374,11 @@ fun NotesApp() {
                 )
             }
         }
+
+        val updated = notes.filterNot { it.id == finalNote.id } + finalNote
+        notes = updated.sortedByDescending { it.savedAt }
+        store.save(updated)
+        Reminder.schedule(context, finalNote)
     }
 
     fun openNew() {
