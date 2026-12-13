@@ -6,6 +6,8 @@ data class Note(
     val reminderDate: String? = null,
     val reminderEnabled: Boolean = false,
     val reminderTwoDaysBefore: Boolean = false,
+    val addToCalendar: Boolean = false,
+    val calendarSynced: Boolean = false,
     val done: Boolean = false,
     val savedAt: Long = id,
     val updatedAt: Long = savedAt
