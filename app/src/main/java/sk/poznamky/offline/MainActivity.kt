@@ -581,7 +581,7 @@ fun NotesApp() {
                             if (reminderOn) {
                                 OutlinedButton(
                                     onClick = {
-                                        val initial = reminderDate?.let { LocalDate.parse(it) } ?: LocalDate.now().plusDays(1)
+                                        val initial = parseSafeDate(reminderDate) ?: LocalDate.now().plusDays(1)
                                         DatePickerDialog(
                                             context,
                                             { _, y, m, d -> reminderDate = LocalDate.of(y, m + 1, d).toString() },
@@ -620,7 +620,8 @@ fun NotesApp() {
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (reminderDate != null && LocalDate.parse(reminderDate).isBefore(LocalDate.now())) {
+                                val parsedCheck = parseSafeDate(reminderDate)
+                                if (parsedCheck != null && parsedCheck.isBefore(LocalDate.now())) {
                                     Text(
                                         "Zvolený dátum už bol v minulosti.",
                                         color = MaterialTheme.colorScheme.error,
@@ -664,7 +665,7 @@ fun NotesApp() {
 
 private fun writeNoteToCalendar(context: Context, note: Note, isoDate: String) {
     try {
-        val dueDate = LocalDate.parse(isoDate)
+        val dueDate = parseSafeDate(isoDate) ?: return)
         val zone = ZoneId.systemDefault()
         val startMillis = LocalDateTime.of(dueDate, LocalTime.of(8, 0)).atZone(zone).toInstant().toEpochMilli()
         val endMillis = startMillis + 30L * 60L * 1000L
@@ -751,9 +752,7 @@ private fun formatSavedDateTime(millis: Long): String {
     return Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(formatter)
 }
 
-private fun formatDate(value: String): String = try {
-    LocalDate.parse(value).format(DateTimeFormatter.ofPattern("d. M. yyyy"))
-} catch (_: Exception) { value }
+
 private fun parseSafeDate(value: String?): LocalDate? {
     if (value.isNullOrBlank()) return null
     return try {
