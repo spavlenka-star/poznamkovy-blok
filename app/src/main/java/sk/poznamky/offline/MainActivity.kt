@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.DatePickerDialog
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -13,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.CalendarContract
+import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
@@ -220,7 +223,6 @@ private class NsdAdvertiser(
     }
 }
 
-
 private fun getLocalIpv4Address(): String? {
     return try {
         val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
@@ -282,6 +284,36 @@ fun NotesApp() {
         }
     }
 
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == ComponentActivity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                draft = applyVoiceTranscriptToDraft(draft, spoken)
+            } else {
+                Toast.makeText(context, "Nepodarilo sa rozpoznať reč.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun startVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "sk-SK")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nadiktuj poznámku...")
+        }
+        try {
+            voiceLauncher.launch(intent)
+        } catch (_: Exception) {
+            Toast.makeText(context, "V zariadení nie je dostupné rozpoznávanie reči.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val syncServer = remember {
         WifiSyncServer(
             port = syncPort,
@@ -305,7 +337,6 @@ fun NotesApp() {
                         note.reminderEnabled &&
                         !note.reminderDate.isNullOrBlank()
                     ) {
-
                         val hasWrite = ContextCompat.checkSelfPermission(
                             context,
                             Manifest.permission.WRITE_CALENDAR
@@ -404,9 +435,6 @@ fun NotesApp() {
         store.save(updated)
         Reminder.schedule(context, finalNote)
     }
-
-
-
 
     fun openNew() {
         val now = System.currentTimeMillis()
@@ -565,6 +593,16 @@ fun NotesApp() {
                 }
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        OutlinedButton(onClick = { startVoiceInput() }) {
+                            Icon(Icons.Default.Mic, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Hlasová poznámka")
+                        }
+                    }
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
@@ -629,7 +667,6 @@ fun NotesApp() {
                                             }
                                         }
                                     )
-
                                 }
                                 val infoText = if (reminderTwoDays) {
                                     "Upozorní 2 dni vopred, deň vopred aj v deň úlohy (o 8:00)."
@@ -681,6 +718,29 @@ fun NotesApp() {
                 }
             )
         }
+    }
+}
+
+private fun applyVoiceTranscriptToDraft(currentDraft: String, spokenText: String): String {
+    val cleanSpoken = spokenText.trim()
+    if (cleanSpoken.isEmpty()) return currentDraft
+
+    val words = cleanSpoken.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val titlePart = words.take(6).joinToString(" ").replaceFirstChar { ch ->
+        if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+    }
+    val restPart = words.drop(6).joinToString(" ").trim()
+
+    val formattedVoiceBlock = if (restPart.isNotEmpty()) {
+        "$titlePart\n$titlePart $restPart"
+    } else {
+        titlePart
+    }
+
+    return if (currentDraft.isBlank()) {
+        formattedVoiceBlock
+    } else {
+        currentDraft.trimEnd() + "\n" + formattedVoiceBlock
     }
 }
 
@@ -772,7 +832,6 @@ private fun formatSavedDateTime(millis: Long): String {
     val formatter = DateTimeFormatter.ofPattern("d. M. yyyy HH:mm")
     return Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(formatter)
 }
-
 
 private fun parseSafeDate(value: String?): LocalDate? {
     if (value.isNullOrBlank()) return null
