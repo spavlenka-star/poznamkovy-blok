@@ -7,6 +7,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -31,8 +33,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -45,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.google.gson.Gson
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.Inet4Address
@@ -266,6 +273,13 @@ fun NotesApp() {
     val serviceName = "PoznamkyMobil"
     val serviceType = "_poznamkysync._tcp."
 
+    // --- Zvukový záznam (stavy) ---
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingPath by remember { mutableStateOf<String?>(null) }
+    var mediaRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var playingPath by remember { mutableStateOf<String?>(null) }
+    var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants: Map<String, Boolean> ->
@@ -282,6 +296,16 @@ fun NotesApp() {
             store.save(updatedList)
         } else if (targetNote != null) {
             Toast.makeText(context, "Povolenie pre kalendár nebolo udelené.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startRecordingInternal()
+        } else {
+            Toast.makeText(context, "Bez povolenia mikrofónu sa nedá nahrávať.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -363,6 +387,17 @@ fun NotesApp() {
         onDispose {
             nsdAdvertiser.stop()
             syncServer.stop()
+        }
+    }
+
+    // Cleanup prehrávania/nahrávania pri odchode
+    DisposableEffect(Unit) {
+        onDispose {
+            try { mediaPlayer?.release() } catch (_: Exception) {}
+            mediaPlayer = null
+            playingPath = null
+            try { mediaRecorder?.release() } catch (_: Exception) {}
+            mediaRecorder = null
         }
     }
 
@@ -458,6 +493,102 @@ fun NotesApp() {
         editing = null
     }
 
+    // ---------- Zvukový záznam (funkcie) ----------
+
+    fun startRecordingInternal() {
+        try {
+            val file = File(context.filesDir, "voice_${System.currentTimeMillis()}.m4a")
+            val recorder = MediaRecorder().apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+            mediaRecorder = recorder
+            recordingPath = file.absolutePath
+            isRecording = true
+            Toast.makeText(context, "Nahrávam…", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Chyba pri štarte nahrávania: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun startRecording() {
+        if (isRecording) return
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            startRecordingInternal()
+        }
+    }
+
+    fun stopRecording() {
+        val recorder = mediaRecorder ?: return
+        try {
+            recorder.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            recorder.release()
+        } catch (_: Exception) {
+        }
+        mediaRecorder = null
+        isRecording = false
+
+        val path = recordingPath
+        if (path != null && File(path).exists() && File(path).length() > 0) {
+            val now = System.currentTimeMillis()
+            val newNote = Note(
+                id = now,
+                text = "Zvukový záznam",
+                savedAt = now,
+                updatedAt = now,
+                audioPath = path
+            )
+            val updated = notes + newNote
+            notes = updated.sortedByDescending { it.savedAt }
+            store.save(updated)
+            Reminder.schedule(context, newNote)
+            Toast.makeText(context, "Záznam uložený.", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Nahrávanie zlyhalo.", Toast.LENGTH_SHORT).show()
+        }
+        recordingPath = null
+    }
+
+    fun togglePlay(path: String) {
+        if (playingPath == path) {
+            try { mediaPlayer?.stop() } catch (_: Exception) {}
+            try { mediaPlayer?.release() } catch (_: Exception) {}
+            mediaPlayer = null
+            playingPath = null
+        } else {
+            try { mediaPlayer?.stop() } catch (_: Exception) {}
+            try { mediaPlayer?.release() } catch (_: Exception) {}
+            mediaPlayer = null
+            playingPath = null
+            try {
+                val player = MediaPlayer().apply {
+                    setDataSource(path)
+                    prepare()
+                    start()
+                    setOnCompletionListener {
+                        try { it.release() } catch (_: Exception) {}
+                        mediaPlayer = null
+                        playingPath = null
+                    }
+                }
+                mediaPlayer = player
+                playingPath = path
+            } catch (e: Exception) {
+                Toast.makeText(context, "Nepodarilo sa prehrať: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     // ---------- Hlasové zadávanie (až teraz – má prístup k openNew/saveCurrent) ----------
 
     val voiceLauncher = rememberLauncherForActivityResult(
@@ -494,10 +625,8 @@ fun NotesApp() {
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "sk-SK")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Nadiktuj poznámku...")
-            // Počkaj dlhšie na ticho pred ukončením nahrávania (min. 5 s)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-            // Minimálna dĺžka nahrávania 5 s
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
         }
         try {
@@ -529,13 +658,15 @@ fun NotesApp() {
                     }
                 )
             },
-            floatingActionButtonPosition = FabPosition.End,
+            floatingActionButtonPosition = FabPosition.Center,
             floatingActionButton = {
                 if (editing == null) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Vľavo – hlasové zadávanie (rozpoznávanie reči)
                         SmallFloatingActionButton(
                             onClick = { startVoiceInput() },
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -543,7 +674,33 @@ fun NotesApp() {
                         ) {
                             Icon(Icons.Default.Mic, "Hlasová poznámka")
                         }
-                        FloatingActionButton(onClick = { openNew() }) {
+
+                        // Stred – záznam zvuku
+                        SmallFloatingActionButton(
+                            onClick = {
+                                if (isRecording) stopRecording() else startRecording()
+                            },
+                            containerColor = if (isRecording)
+                                MaterialTheme.colorScheme.errorContainer
+                            else
+                                MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = if (isRecording)
+                                MaterialTheme.colorScheme.onErrorContainer
+                            else
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                        ) {
+                            Icon(
+                                if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                                if (isRecording) "Zastaviť nahrávanie" else "Nahrať zvuk"
+                            )
+                        }
+
+                        // Vpravo – nová poznámka
+                        SmallFloatingActionButton(
+                            onClick = { openNew() },
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
                             Icon(Icons.Default.Add, "Pridať")
                         }
                     }
@@ -610,6 +767,13 @@ fun NotesApp() {
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                        if (!note.audioPath.isNullOrBlank()) {
+                                            Icon(
+                                                Icons.Default.PlayArrow,
+                                                contentDescription = "Zvukový záznam",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                         if (note.reminderEnabled) {
                                             Icon(
                                                 Icons.Default.NotificationsActive,
@@ -630,8 +794,22 @@ fun NotesApp() {
                 Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp, vertical = 8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val audio = editing?.audioPath
+                        if (!audio.isNullOrBlank()) {
+                            val isPlaying = playingPath == audio
+                            OutlinedButton(onClick = { togglePlay(audio) }) {
+                                Icon(
+                                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = null
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isPlaying) "Zastaviť" else "Prehrať záznam")
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
                         OutlinedButton(onClick = { startVoiceInput() }) {
                             Icon(Icons.Default.Mic, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
@@ -741,6 +919,10 @@ fun NotesApp() {
                 confirmButton = {
                     TextButton(onClick = {
                         val target = deleteTarget!!
+                        // Ak mala poznámka zvuk, zmaž aj súbor
+                        if (!target.audioPath.isNullOrBlank()) {
+                            try { File(target.audioPath).delete() } catch (_: Exception) {}
+                        }
                         Reminder.cancel(context, target.id)
                         store.recordDeletion(target.id)
                         notes = notes.filterNot { it.id == target.id }
@@ -855,12 +1037,15 @@ private fun Note.firstLineText(): String {
 
 private fun Note.secondaryMetaText(): String {
     val saved = formatSavedDateTime(savedAt)
-    return if (reminderEnabled && reminderDate != null) {
+    val parts = mutableListOf("Uložené: $saved")
+    if (reminderEnabled && reminderDate != null) {
         val prefix = if (reminderTwoDaysBefore) "2d, 1d vopred a v deň" else "1d vopred a v deň"
-        "Uložené: $saved • Upozornenie: ${formatDate(reminderDate!!)} ($prefix 8:00)"
-    } else {
-        "Uložené: $saved"
+        parts.add("Upozornenie: ${formatDate(reminderDate!!)} ($prefix 8:00)")
     }
+    if (!audioPath.isNullOrBlank()) {
+        parts.add("🎵 Zvukový záznam")
+    }
+    return parts.joinToString(" • ")
 }
 
 private fun formatSavedDateTime(millis: Long): String {
