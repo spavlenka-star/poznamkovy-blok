@@ -10,7 +10,8 @@ data class Note(
     val calendarSynced: Boolean = false,
     val done: Boolean = false,
     val savedAt: Long = id,
-    val updatedAt: Long = savedAt
+    val updatedAt: Long = savedAt,
+    val audioPath: String? = null
 ) {
     val title: String
         get() = text.lineSequence().firstOrNull()?.trim()?.ifBlank { "Nová poznámka" } ?: "Nová poznámka"
