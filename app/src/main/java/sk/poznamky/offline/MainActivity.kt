@@ -299,16 +299,6 @@ fun NotesApp() {
         }
     }
 
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            startRecordingInternal()
-        } else {
-            Toast.makeText(context, "Bez povolenia mikrofónu sa nedá nahrávať.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     val syncServer = remember {
         WifiSyncServer(
             port = syncPort,
@@ -494,6 +484,8 @@ fun NotesApp() {
     }
 
     // ---------- Zvukový záznam (funkcie) ----------
+    // DÔLEŽITÉ: startRecordingInternal() musí byť PRED audioPermissionLauncher,
+    // pretože launcher ho volá vo svojom callbacku.
 
     fun startRecordingInternal() {
         try {
@@ -512,6 +504,16 @@ fun NotesApp() {
             Toast.makeText(context, "Nahrávam…", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(context, "Chyba pri štarte nahrávania: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startRecordingInternal()
+        } else {
+            Toast.makeText(context, "Bez povolenia mikrofónu sa nedá nahrávať.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -919,7 +921,6 @@ fun NotesApp() {
                 confirmButton = {
                     TextButton(onClick = {
                         val target = deleteTarget!!
-                        // Ak mala poznámka zvuk, zmaž aj súbor
                         if (!target.audioPath.isNullOrBlank()) {
                             try { File(target.audioPath).delete() } catch (_: Exception) {}
                         }
