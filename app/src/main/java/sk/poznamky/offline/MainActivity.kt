@@ -285,53 +285,6 @@ fun NotesApp() {
         }
     }
 
-    val voiceLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val spoken = matches?.firstOrNull()?.trim().orEmpty()
-            if (spoken.isNotEmpty()) {
-                if (editing == null) {
-                    openNew()
-                }
-                draft = applyVoiceTranscriptToDraft(draft, spoken)
-            } else {
-                Toast.makeText(
-                    context,
-                    "Nerozumel som – skús hovoriť nahlas a zreteľne.",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        } else {
-            Toast.makeText(context, "Nahrávanie bolo zrušené.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    fun startVoiceInput() {
-        if (editing != null) {
-            saveCurrent()
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "sk-SK")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nadiktuj poznámku...")
-            // Počkaj dlhšie na ticho pred ukončením nahrávania (min. 5 s)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-            // Minimálna dĺžka nahrávania 5 s
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
-        }
-        try {
-            voiceLauncher.launch(intent)
-        } catch (_: Exception) {
-            Toast.makeText(context, "V zariadení nie je dostupné rozpoznávanie reči.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     val syncServer = remember {
         WifiSyncServer(
             port = syncPort,
@@ -412,6 +365,8 @@ fun NotesApp() {
             syncServer.stop()
         }
     }
+
+    // ---------- Lokálne funkcie (definované pred voiceLauncher) ----------
 
     fun persist(note: Note, createNewTimestamp: Boolean) {
         val now = System.currentTimeMillis()
@@ -501,6 +456,55 @@ fun NotesApp() {
             )
         }
         editing = null
+    }
+
+    // ---------- Hlasové zadávanie (až teraz – má prístup k openNew/saveCurrent) ----------
+
+    val voiceLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull()?.trim().orEmpty()
+            if (spoken.isNotEmpty()) {
+                if (editing == null) {
+                    openNew()
+                }
+                draft = applyVoiceTranscriptToDraft(draft, spoken)
+            } else {
+                Toast.makeText(
+                    context,
+                    "Nerozumel som – skús hovoriť nahlas a zreteľne.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } else {
+            Toast.makeText(context, "Nahrávanie bolo zrušené.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun startVoiceInput() {
+        if (editing != null) {
+            saveCurrent()
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "sk-SK")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Nadiktuj poznámku...")
+            // Počkaj dlhšie na ticho pred ukončením nahrávania (min. 5 s)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            // Minimálna dĺžka nahrávania 5 s
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
+        }
+        try {
+            voiceLauncher.launch(intent)
+        } catch (_: Exception) {
+            Toast.makeText(context, "V zariadení nie je dostupné rozpoznávanie reči.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     BackHandler(enabled = editing != null) { saveCurrent() }
