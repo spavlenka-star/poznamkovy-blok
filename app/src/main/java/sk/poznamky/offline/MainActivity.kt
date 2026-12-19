@@ -292,14 +292,26 @@ fun NotesApp() {
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) {
+                if (editing == null) {
+                    openNew()
+                }
                 draft = applyVoiceTranscriptToDraft(draft, spoken)
             } else {
-                Toast.makeText(context, "Nepodarilo sa rozpoznať reč.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    context,
+                    "Nerozumel som – skús hovoriť nahlas a zreteľne.",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
+        } else {
+            Toast.makeText(context, "Nahrávanie bolo zrušené.", Toast.LENGTH_SHORT).show()
         }
     }
 
     fun startVoiceInput() {
+        if (editing != null) {
+            saveCurrent()
+        }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -307,6 +319,11 @@ fun NotesApp() {
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "sk-SK")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Nadiktuj poznámku...")
+            // Počkaj dlhšie na ticho pred ukončením nahrávania (min. 5 s)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            // Minimálna dĺžka nahrávania 5 s
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 5000L)
         }
         try {
             voiceLauncher.launch(intent)
@@ -508,10 +525,23 @@ fun NotesApp() {
                     }
                 )
             },
+            floatingActionButtonPosition = FabPosition.End,
             floatingActionButton = {
                 if (editing == null) {
-                    FloatingActionButton(onClick = { openNew() }) {
-                        Icon(Icons.Default.Add, "Pridať")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = { startVoiceInput() },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            Icon(Icons.Default.Mic, "Hlasová poznámka")
+                        }
+                        FloatingActionButton(onClick = { openNew() }) {
+                            Icon(Icons.Default.Add, "Pridať")
+                        }
                     }
                 }
             }
